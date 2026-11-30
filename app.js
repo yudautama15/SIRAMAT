@@ -4,7 +4,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const today = () => new Date().toISOString().slice(0, 10);
 const TYPES = { jaringan: 'Titik jaringan', pelanggan: 'Pelanggan', label: 'Teks/arah', jalan: 'Jalan' };
 
-const APP_VERSION = '30-11-2026 (unit ULP)';
+const APP_VERSION = '30-11-2026 (mata angin)';
 const ULP = typeof ULP_LIST !== 'undefined' ? ULP_LIST : ['ULP Gunung Sitoli', 'ULP Nias Barat', 'ULP Teluk Dalam'];
 // Jaga-jaga bila index.html versi lama masih terpakai: buat elemen yang dibutuhkan
 if (!document.getElementById('unitFilter')) {
@@ -614,14 +614,16 @@ async function renderPdfTab() {
     <p class="mut">Pratinjau: cubit dengan dua jari untuk zoom, geser area kosong untuk menggeser tampilan. Geser tiang → kabel ikut; trafo, skur, grounding, label, koordinat dan catatan bisa digeser sendiri. Posisi GPS asli tidak berubah.</p>
     <div id="pvWarn"></div>
     <div class="card" style="padding:10px;margin-top:10px">
-      <div class="row"><b class="grow">Jalan pada gambar</b>
-        <label class="mut"><input type="checkbox" id="rdShow" ${S.showRoads !== false ? 'checked' : ''}> Tampilkan</label></div>
-      <div class="mut" id="rdInfo">${roadInfo()}</div>
-      <div class="row" style="margin-top:8px"><button class="btn sm pri" id="rdFetch">Ambil jalan dari peta</button>
-        ${(S.roads || []).length ? '<button class="btn sm red" id="rdClear">Hapus jalan peta</button>' : ''}</div>
-      <div id="rdNames"></div>
+      <div class="row"><b class="grow">Arah gambar</b><span class="mut" id="rotVal">${rotText(S.rotasi)}</span></div>
+      <p class="mut" style="margin:4px 0">Gambar mengikuti mata angin (utara di atas). Putar bila perlu, mata angin ikut berputar.</p>
+      <div class="row"><input type="range" id="rot" min="0" max="355" step="5" value="${+S.rotasi || 0}" class="grow">
+        <button class="btn sm" id="rotReset">Utara di atas</button></div>
     </div>
-`;
+    <div class="card" style="padding:10px;margin-top:10px">
+      <b>Jalan pada gambar</b>
+      <div style="margin:8px 0">${chips('roadMode', [['auto', 'Ikuti jalur survei'], ['osm', 'Dari peta (online)'], ['none', 'Tanpa jalan']], roadMode(S))}</div>
+      <div id="rdBody"></div>
+    </div>`;
   pv = $('#pv'); logoImg = await loadLogo(); pvView = { s: 1, tx: 0, ty: 0 };
   drawPreview();
   const pts = new Map(); let pinch = null, pan = null;
@@ -676,32 +678,47 @@ async function renderPdfTab() {
     S.points.forEach(p => ['ox', 'oy', 'lx', 'ly', 'gx', 'gy', 'gdx', 'gdy', 'skx', 'sky', 'spx', 'spy', 'grx', 'gry', 'kx', 'ky', 'nx', 'ny'].forEach(k => delete p[k])); save(); drawPreview();
   };
   $('#pdfZoom').onclick = () => { pvView = { s: 1, tx: 0, ty: 0 }; drawPreview(); };
-  $('#rdShow').onchange = e => { S.showRoads = e.target.checked; save(); drawPreview(); };
-  $('#rdFetch').onclick = fetchRoads;
-  if ($('#rdClear')) $('#rdClear').onclick = () => { if (!confirm('Hapus semua jalan hasil ambil dari peta?')) return; S.roads = []; save(); renderPdfTab(); };
-  renderRoadNames();
+  $('#rot').oninput = e => { S.rotasi = +e.target.value; $('#rotVal').textContent = rotText(S.rotasi); drawPreview(); };
+  $('#rot').onchange = () => save();
+  $('#rotReset').onclick = () => { S.rotasi = 0; $('#rot').value = 0; $('#rotVal').textContent = rotText(0); save(); drawPreview(); };
+  renderRoadBody();
   $('#pdfMake').onclick = () => makePdf(false);
   $('#pdfShare').onclick = () => makePdf(true);
 }
-function roadInfo() {
-  const r = S.roads || [], man = S.points.filter(p => p.type === 'jalan').length;
-  const names = [...new Set(r.map(x => x.name).filter(Boolean))];
-  return (r.length ? `${r.length} ruas jalan dari peta OpenStreetMap${names.length ? ' · ' + names.length + ' bernama' : ''}. ` : 'Belum ada jalan dari peta. ')
-    + (man ? `${man} titik jalan manual.` : 'Bisa juga tag titik jenis "Jalan" untuk jalan yang tidak ada di peta.');
+function rotText(r) { r = +r || 0; return r ? `diputar ${r}°` : 'Utara di atas'; }
+function renderRoadBody() {
+  const m = roadMode(S), b = $('#rdBody'); if (!b) return; const man = S.points.filter(p => p.type === 'jalan').length;
+  document.querySelectorAll('[data-chips="roadMode"] .chip').forEach(c => c.classList.toggle('on', c.dataset.v === m));
+  if (m === 'auto') {
+    b.innerHTML = `<p class="mut">Jalan digambar mengikuti jalur titik yang di-tag (sesuai format), bisa tanpa internet.</p>
+      <label class="f">Nama jalan</label><input class="i" id="rdName" value="${esc(S.roadName)}" placeholder="mis. JL. GUNUNGSITOLI - TUHEMBERUA">
+      <div class="grid2"><div><label class="f">Posisi jalan</label>${chips('roadSide', [['kanan', 'Kanan'], ['kiri', 'Kiri']], S.roadSide || 'kanan')}</div>
+      <div><label class="f">Jarak dari jaringan</label><input class="i" id="rdOff" type="range" min="10" max="60" value="${+S.roadOffset || 22}"></div></div>`;
+    $('#rdName').oninput = e => { S.roadName = e.target.value; save(); drawPreview(); };
+    $('#rdOff').oninput = e => { S.roadOffset = +e.target.value; save(); drawPreview(); };
+  } else if (m === 'osm') {
+    const all = S.roads || [], used = routeRoads(S);
+    const names = [...new Set(used.map(x => x.name).filter(Boolean))];
+    b.innerHTML = `<p class="mut">${all.length ? `${used.length} ruas jalan yang dilalui titik survei${names.length ? ' · ' + names.length + ' bernama' : ''}.` : 'Belum ada data jalan. Tekan tombol di bawah saat ada internet.'} Hanya jalan yang dilalui/di dekat titik survei yang digambar.</p>
+      <div class="row"><button class="btn sm pri" id="rdFetch">${all.length ? 'Ambil ulang' : 'Ambil jalan dari peta'}</button></div>
+      ${names.length ? `<label class="f">Nama jalan (bisa diubah)</label>` + names.map(n => `<input class="i" style="margin-bottom:6px" data-road="${esc(n)}" value="${esc(n)}">`).join('') : ''}`;
+    $('#rdFetch').onclick = fetchRoads;
+    b.querySelectorAll('[data-road]').forEach(inp => inp.onchange = () => {
+      const old = inp.dataset.road; S.roads.forEach(r => { if (r.name === old) r.name = inp.value.trim(); }); save(); renderRoadBody(); drawPreview();
+    });
+  } else b.innerHTML = '';
+  if (man) b.insertAdjacentHTML('beforeend', `<p class="mut">+ ${man} titik jalan manual (jenis titik "Jalan") ikut digambar.</p>`);
 }
-function renderRoadNames() {
-  const names = [...new Set((S.roads || []).map(x => x.name).filter(Boolean))];
-  $('#rdNames').innerHTML = names.length ? `<label class="f">Nama jalan (bisa diubah)</label>` + names.map(n =>
-    `<input class="i" style="margin-bottom:6px" data-road="${esc(n)}" value="${esc(n)}">`).join('') : '';
-  $('#rdNames').querySelectorAll('[data-road]').forEach(inp => inp.onchange = () => {
-    const old = inp.dataset.road; S.roads.forEach(r => { if (r.name === old) r.name = inp.value.trim(); });
-    save(); renderRoadNames(); drawPreview();
-  });
-}
+document.addEventListener('click', e => {
+  const c = e.target.closest('[data-chips="roadMode"] .chip, [data-chips="roadSide"] .chip'); if (!c || !S) return;
+  if (c.parentElement.dataset.chips === 'roadMode') { S.roadMode = c.dataset.v; S.showRoads = c.dataset.v !== 'none'; }
+  else S.roadSide = c.dataset.v;
+  save(); renderRoadBody(); drawPreview();
+});
 async function fetchRoads() {
   const pts = S.points.filter(p => p.lat != null && p.type !== 'label');
   if (!pts.length) return toast('Belum ada titik survei');
-  if (!navigator.onLine) return toast('Perlu internet untuk mengambil jalan dari peta');
+  if (!navigator.onLine) { S.roadMode = 'auto'; save(); renderPdfTab(); return toast('Tidak ada internet – dipakai jalan mengikuti jalur survei, isi nama jalannya manual', 4500); }
   const m = 0.003;
   const s = Math.min(...pts.map(p => p.lat)) - m, n = Math.max(...pts.map(p => p.lat)) + m;
   const w = Math.min(...pts.map(p => p.lng)) - m, e = Math.max(...pts.map(p => p.lng)) + m;
@@ -715,10 +732,12 @@ async function fetchRoads() {
       name: (x.tags && x.tags.name) || '', type: x.tags && x.tags.highway,
       major: /trunk|primary|secondary|tertiary/.test((x.tags && x.tags.highway) || ''),
       pts: x.geometry.map(g => [+g.lat.toFixed(6), +g.lon.toFixed(6)]) }));
-    S.showRoads = true; save();
-    toast(S.roads.length ? `${S.roads.length} ruas jalan ditambahkan` : 'Tidak ada data jalan di sekitar lokasi – pakai titik Jalan manual', 4000);
+    S.showRoads = true; S.roadMode = 'osm'; save();
+    const n = routeRoads(S).length;
+    if (!n) { S.roadMode = 'auto'; save(); }
+    toast(n ? `${n} ruas jalan yang dilalui survei ditambahkan` : 'Jalan di jalur survei belum ada di peta – dipakai jalan mengikuti jalur survei, isi nama jalannya manual', 4500);
     renderPdfTab();
-  } catch (err) { toast('Gagal mengambil jalan (server peta sibuk/tidak ada internet). Coba lagi.', 4000); }
+  } catch (err) { S.roadMode = 'auto'; S.showRoads = true; save(); renderPdfTab(); toast('Tidak bisa mengambil jalan dari peta (tidak ada internet / server sibuk). Dipakai jalan mengikuti jalur survei – isi nama jalan manual.', 5000); }
 }
 function drawPreview() {
   const d = window.devicePixelRatio || 1;

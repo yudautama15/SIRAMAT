@@ -511,28 +511,42 @@ function drawNetwork(ctx, sv, hits, opts) {
     return;
   }
   const hasNotes = pts.some(p => p.ket);
-  const net = hasNotes ? { x: D.x + D.w * 0.36, y: D.y + 40, w: D.w * 0.6, h: D.h - 90 } : { x: D.x + 60, y: D.y + 40, w: D.w - 120, h: D.h - 90 };
-  const lat0 = pts.reduce((a, p) => a + p.lat, 0) / pts.length;
+  // area jaringan (sisakan pojok kanan atas untuk mata angin)
+  const net = hasNotes ? { x: D.x + D.w * 0.36, y: D.y + 40, w: D.w * 0.6 - 50, h: D.h - 90 } : { x: D.x + 60, y: D.y + 40, w: D.w - 170, h: D.h - 90 };
+  const lat0 = pts.reduce((a, p) => a + p.lat, 0) / pts.length, lng0 = pts.reduce((a, p) => a + p.lng, 0) / pts.length;
   const kx = 111320 * Math.cos(lat0 * Math.PI / 180), ky = 110540;
-  const xs = pts.map(p => p.lng * kx), ys = pts.map(p => -p.lat * ky);
-  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+  // utara di atas; bila diputar, seluruh gambar + jalan + mata angin ikut diputar (searah jarum jam)
+  const th = (+sv.rotasi || 0) * Math.PI / 180, ct = Math.cos(th), st = Math.sin(th);
+  const tr = (lat, lng) => { const X0 = (lng - lng0) * kx, Y0 = -(lat - lat0) * ky; return { X: X0 * ct - Y0 * st, Y: X0 * st + Y0 * ct }; };
+  const T = pts.map(p => tr(p.lat, p.lng));
+  const minX = Math.min(...T.map(t => t.X)), maxX = Math.max(...T.map(t => t.X)), minY = Math.min(...T.map(t => t.Y)), maxY = Math.max(...T.map(t => t.Y));
   const sx = (maxX - minX) || 1, sy = (maxY - minY) || 1;
-  const s = Math.min(net.w / sx, net.h / sy);
+  const s = pts.length === 1 ? 4 : Math.min(net.w / sx, net.h / sy);
   const ox = net.x + (net.w - sx * s) / 2, oy = net.y + (net.h - sy * s) / 2;
   const pos = {};
-  const proj = (lat, lng) => pts.length === 1
-    ? { x: net.x + net.w / 2 + (lng - pts[0].lng) * kx * 4, y: net.y + net.h / 2 - (lat - pts[0].lat) * ky * 4 }
-    : { x: ox + (lng * kx - minX) * s, y: oy + (-lat * ky - minY) * s };
+  const proj = (lat, lng) => { const t = tr(lat, lng);
+    return pts.length === 1 ? { x: net.x + net.w / 2 + t.X * s, y: net.y + net.h / 2 + t.Y * s } : { x: ox + (t.X - minX) * s, y: oy + (t.Y - minY) * s }; };
+  compassRose(ctx, D.x + D.w - 48, D.y + 50, 30, th);
   for (const p of pts) { const q = proj(p.lat, p.lng); pos[p.id] = { x: q.x + (p.ox || 0), y: q.y + (p.oy || 0) }; } // tiang/titik digeser → kabel ikut
   const byId = Object.fromEntries(pts.map(p => [p.id, p]));
   // --- jalan: dari peta OSM (opsional) + titik jalan manual, dipotong di area gambar ---
   ctx.save(); ctx.beginPath(); ctx.rect(D.x, D.y, D.w, D.h); ctx.clip(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
   const roadLines = []; // {name, a, b}
-  if (sv.showRoads !== false) for (const r of sv.roads || []) {
+  const mode = roadMode(sv);
+  if (mode === 'osm') for (const r of routeRoads(sv)) {
     const xy = r.pts.map(([la, lo]) => proj(la, lo));
-    ctx.strokeStyle = '#a8a8a8'; ctx.lineWidth = r.major ? 12 : 9; ctx.beginPath();
+    ctx.strokeStyle = '#a8a8a8'; ctx.lineWidth = r.major ? 12 : 10; ctx.beginPath();
     xy.forEach((q, i) => i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y)); ctx.stroke();
     for (let i = 1; i < xy.length; i++) roadLines.push({ name: r.name, a: xy[i - 1], b: xy[i] });
+  }
+  if (mode === 'auto') {
+    // jalan sesuai format: mengikuti jalur survei utama, di samping jaringan; nama diisi manual
+    const line = offsetLine(mainRoute(sv).map(p => pos[p.id]).filter(Boolean), (sv.roadSide === 'kiri' ? -1 : 1) * (+sv.roadOffset || 22), 30);
+    if (line.length > 1) {
+      ctx.strokeStyle = '#a8a8a8'; ctx.lineWidth = 11; ctx.beginPath();
+      line.forEach((q, i) => i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y)); ctx.stroke();
+      for (let i = 1; i < line.length; i++) roadLines.push({ name: sv.roadName || '', a: line[i - 1], b: line[i], side: sv.roadSide === 'kiri' ? -1 : 1 });
+    }
   }
   for (const p of pts) if (p.type === 'jalan' && p.parent && pos[p.parent]) {
     const a = pos[p.parent], b = pos[p.id];
@@ -553,9 +567,9 @@ function drawNetwork(ctx, sv, hits, opts) {
     if (ang > Math.PI / 2) ang -= Math.PI; if (ang < -Math.PI / 2) ang += Math.PI;
     const t = String(l.name).toUpperCase();
     ctx.save(); ctx.translate(l.m.x, l.m.y); ctx.rotate(ang);
-    ctx.font = `bold 7.5px ${FONT}`; ctx.textBaseline = 'middle';
+    ctx.font = `bold 7px ${FONT}`; ctx.textBaseline = 'middle';
     const w = Math.min(ctx.measureText(t).width, l.len - 6);
-    ctx.fillStyle = '#3a3a3a'; ctx.fillText(t, -w / 2, -11, l.len - 6);
+    ctx.fillStyle = '#fff'; ctx.fillText(t, -w / 2, 0.5, l.len - 6);
     ctx.restore();
   }
   ctx.restore();
@@ -658,6 +672,81 @@ function drawNetwork(ctx, sv, hits, opts) {
     ctx.restore();
     reg('note', p, nx - w / 2, ny - h / 2, w, h, ['nx', 'ny'], [nx, ny]);
   }
+}
+
+// ---------- mata angin ----------
+function compassRose(ctx, x, y, r, th) {
+  ctx.save(); ctx.translate(x, y);
+  ctx.beginPath(); ctx.arc(0, 0, r * 0.62, 0, 7); ctx.strokeStyle = '#000'; ctx.lineWidth = 0.7; ctx.stroke();
+  ctx.rotate(th);
+  const pt = (ang, len, w, fillL, fillR) => {
+    ctx.save(); ctx.rotate(ang);
+    ctx.beginPath(); ctx.moveTo(0, -len); ctx.lineTo(-w, 0); ctx.lineTo(0, 0); ctx.closePath(); ctx.fillStyle = fillL; ctx.fill();
+    ctx.beginPath(); ctx.moveTo(0, -len); ctx.lineTo(w, 0); ctx.lineTo(0, 0); ctx.closePath(); ctx.fillStyle = fillR; ctx.fill();
+    ctx.beginPath(); ctx.moveTo(0, -len); ctx.lineTo(-w, 0); ctx.lineTo(0, w * 0.01); ctx.lineTo(w, 0); ctx.closePath();
+    ctx.strokeStyle = '#000'; ctx.lineWidth = 0.6; ctx.stroke(); ctx.restore();
+  };
+  for (const a of [45, 135, 225, 315]) pt(a * Math.PI / 180, r * 0.55, r * 0.11, '#fff', '#888');
+  for (const a of [90, 180, 270]) pt(a * Math.PI / 180, r * 0.82, r * 0.16, '#fff', '#222');
+  pt(0, r * 0.95, r * 0.17, '#e0141e', '#9b0d14');
+  ctx.font = `bold ${r * 0.34}px ${FONT}`; ctx.textBaseline = 'middle'; ctx.fillStyle = '#000';
+  [['U', 0], ['T', 90], ['S', 180], ['B', 270]].forEach(([t, a]) => {
+    const ang = a * Math.PI / 180, d = t === 'U' ? r * 1.2 : r * 1.08;
+    ctx.save(); ctx.translate(Math.sin(ang) * d, -Math.cos(ang) * d); ctx.rotate(-th);
+    if (t === 'U') ctx.fillStyle = '#e0141e';
+    ctx.fillText(t, -ctx.measureText(t).width / 2, 0); ctx.restore();
+  });
+  ctx.restore();
+}
+
+// ---------- jalan ----------
+function roadMode(sv) {
+  if (sv.showRoads === false) return 'none';
+  return sv.roadMode || ((sv.roads || []).length ? 'osm' : 'auto');
+}
+// jalur utama survei: rantai titik jaringan/pelanggan terpanjang dari titik awal
+function mainRoute(sv) {
+  const net = sv.points.filter(p => isNet(p) && p.lat != null);
+  const kids = {}; net.forEach(p => { if (p.parent) (kids[p.parent] ||= []).push(p); });
+  const ids = new Set(net.map(p => p.id));
+  let best = [];
+  const walk = (p, path, len) => {
+    const ch = kids[p.id] || [];
+    if (!ch.length) { if (len > best.len || !best.length) { best = [...path]; best.len = len; } return; }
+    for (const c of ch) walk(c, [...path, c], len + haversine(p, c));
+  };
+  net.filter(p => !p.parent || !ids.has(p.parent)).forEach(r => walk(r, [r], 0));
+  return best;
+}
+// garis sejajar (offset tegak lurus) + perpanjangan di kedua ujung
+function offsetLine(xy, off, ext) {
+  const q = xy.filter((p, i) => !i || Math.hypot(p.x - xy[i - 1].x, p.y - xy[i - 1].y) > 1);
+  if (q.length < 2) return [];
+  const nrm = (a, b) => { const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1; return { x: -dy / d, y: dx / d, ux: dx / d, uy: dy / d }; };
+  const out = q.map((p, i) => {
+    const n1 = nrm(q[Math.max(0, i - 1)], q[Math.max(1, i)]), n2 = nrm(q[Math.min(i, q.length - 2)], q[Math.min(i + 1, q.length - 1)]);
+    let nx = n1.x + n2.x, ny = n1.y + n2.y; const d = Math.hypot(nx, ny) || 1; nx /= d; ny /= d;
+    return { x: p.x + nx * off, y: p.y + ny * off };
+  });
+  const s = nrm(q[0], q[1]), e = nrm(q[q.length - 2], q[q.length - 1]);
+  out.unshift({ x: out[0].x - s.ux * ext, y: out[0].y - s.uy * ext });
+  out.push({ x: out[out.length - 1].x + e.ux * ext, y: out[out.length - 1].y + e.uy * ext });
+  return out;
+}
+// jalan peta: hanya ruas yang dilalui/berada dekat titik survei (≤ 40 m)
+function routeRoads(sv, maxD = 40) {
+  const net = sv.points.filter(p => isNet(p) && p.lat != null);
+  if (!net.length) return [];
+  const lat0 = net[0].lat, kx = 111320 * Math.cos(lat0 * Math.PI / 180), ky = 110540;
+  const m = (la, lo) => ({ x: lo * kx, y: la * ky });
+  const P = net.map(p => m(p.lat, p.lng));
+  const segD = (p, a, b) => { const dx = b.x - a.x, dy = b.y - a.y, L2 = dx * dx + dy * dy || 1;
+    const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / L2)); return Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy); };
+  return (sv.roads || []).filter(r => {
+    const xy = r.pts.map(([la, lo]) => m(la, lo));
+    for (let i = 1; i < xy.length; i++) for (const p of P) if (segD(p, xy[i - 1], xy[i]) <= maxD) return true;
+    return false;
+  });
 }
 
 // ---------- lampiran foto ----------
