@@ -1,4 +1,5 @@
 // Perhitungan material, penggambaran lembar gambar survei (format UP3 Nias), dan pembuat PDF
+const ULP_LIST = ['ULP Gunung Sitoli', 'ULP Nias Barat', 'ULP Teluk Dalam'];
 const PAGE = { w: 1190.55, h: 841.89 }; // A3 landscape (pt)
 const FONT = 'Arial, Helvetica, "Liberation Sans", sans-serif';
 
@@ -422,8 +423,10 @@ function renderSheet(ctx, sv, opts = {}) {
   rect(ctx, tx0, ty, 26, 34); rect(ctx, tx0 + 26, ty, 120, 34); rect(ctx, tx0 + 146, ty, tx1 - tx0 - 146, 34);
   if (opts.logo) { const im = opts.logo; const s = Math.min(22 / im.width, 30 / im.height); ctx.drawImage(im, tx0 + 13 - im.width * s / 2, ty + 17 - im.height * s / 2, im.width * s, im.height * s); }
   ctx.font = `6.6px ${FONT}`; ctx.fillStyle = '#000';
-  String((sv.settings || {}).kop || 'PT PLN (PERSERO)\nUID SUMATERA UTARA\nUP3 NIAS').split('\n').slice(0, 3)
-    .forEach((ln, i) => ctx.fillText(ln, tx0 + 29, ty + 8 + i * 9));
+  const kop = String((sv.settings || {}).kop || 'PT PLN (PERSERO)\nUID SUMATERA UTARA\nUP3 NIAS').split('\n').slice(0, 3);
+  if (sv.unit) kop.push(sv.unit.toUpperCase());
+  const ks = kop.length > 3 ? 7.2 : 9;
+  kop.forEach((ln, i) => ctx.fillText(ln, tx0 + 29, ty + 17 + (i - (kop.length - 1) / 2) * ks));
   ctx.font = `7.6px ${FONT}`;
   const jl = wrapText(ctx, (sv.judul || '').toUpperCase(), tx1 - tx0 - 156).slice(0, 3);
   jl.forEach((ln, i) => ctx.fillText(ln, tx0 + 146 + (tx1 - tx0 - 146 - ctx.measureText(ln).width) / 2, ty + 17 + (i - (jl.length - 1) / 2) * 10));

@@ -25,9 +25,14 @@ const P = id => S.points.find(p => p.id === id);
 async function showHome() {
   stopGPS(); S = null;
   $('#scSurvey').classList.remove('on'); $('#scHome').classList.add('on');
-  const list = (await DB.allSurveys()).sort((a, b) => (b.updated || 0) - (a.updated || 0));
+  const all = (await DB.allSurveys()).sort((a, b) => (b.updated || 0) - (a.updated || 0));
+  const f = localStorage.getItem('survei-filter') || '';
+  const list = f ? all.filter(s => (s.unit || '') === f) : all;
+  const cnt = u => all.filter(s => (s.unit || '') === u).length;
+  $('#unitFilter').innerHTML = chips('filter', [['', `Semua (${all.length})`], ...ULP_LIST.map(u => [u, `${u.replace('ULP ', '')} (${cnt(u)})`])], f);
   $('#surveyList').innerHTML = list.length ? list.map(s => `
     <div class="card">
+      <div style="margin-bottom:4px">${s.unit ? `<span class="pill eks">${esc(s.unit)}</span>` : '<span class="pill gan">Unit belum dipilih</span>'}</div>
       <h3>${esc(s.judul || '(tanpa judul)')}</h3>
       <div class="mut">${s.points.length} titik · ${fmtTgl(s.tglSurvey)} · ${esc(s.surveyor || '')}</div>
       <div class="row" style="margin-top:8px">
@@ -37,8 +42,12 @@ async function showHome() {
         <span class="grow"></span>
         <button class="btn sm red" data-del="${s.id}">Hapus</button>
       </div>
-    </div>`).join('') : '<div class="empty">Belum ada survei.<br>Tekan <b>+ Survei baru</b> untuk mulai.</div>';
+    </div>`).join('') : `<div class="empty">${f ? 'Belum ada survei untuk ' + esc(f) + '.' : 'Belum ada survei.'}<br>Tekan <b>+ Survei baru</b> untuk mulai.</div>`;
 }
+$('#unitFilter').addEventListener('click', e => {
+  const c = e.target.closest('.chip'); if (!c) return;
+  localStorage.setItem('survei-filter', c.dataset.v); showHome();
+});
 $('#surveyList').addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.open) openSurvey(await DB.getSurvey(b.dataset.open));
@@ -55,15 +64,27 @@ $('#surveyList').addEventListener('click', async e => {
     await DB.delSurvey(s.id); showHome();
   }
 });
-$('#btnNew').onclick = async () => {
+$('#btnNew').onclick = () => {
+  const last = localStorage.getItem('survei-unit') || '';
+  $('#setSheet').innerHTML = `<h2>Survei baru</h2><p class="mut">Pilih unit pelaksana survei terlebih dahulu.</p>
+    <div style="display:flex;flex-direction:column;gap:10px;margin:12px 0">
+      ${ULP_LIST.map(u => `<button class="btn ${u === last ? 'pri' : ''}" style="padding:16px;font-size:16px;text-align:left" data-unit="${esc(u)}">${esc(u)}${u === last ? ' <small>(terakhir dipakai)</small>' : ''}</button>`).join('')}
+    </div>
+    <div class="row"><span class="grow"></span><button class="btn" id="nuCancel">Batal</button></div>`;
+  $('#mdSettings').classList.add('on');
+  $('#nuCancel').onclick = () => $('#mdSettings').classList.remove('on');
+  $('#setSheet').querySelectorAll('[data-unit]').forEach(b => b.onclick = () => { $('#mdSettings').classList.remove('on'); newSurvey(b.dataset.unit); });
+};
+async function newSurvey(unit) {
+  localStorage.setItem('survei-unit', unit);
   const s = {
-    id: uid(), created: Date.now(), updated: Date.now(), judul: 'GAMBAR RENCANA ', program: 'PENJEMPUTAN PELANGGAN', penyulang: '',
+    id: uid(), created: Date.now(), updated: Date.now(), unit, judul: 'GAMBAR RENCANA ', program: 'PENJEMPUTAN PELANGGAN', penyulang: '',
     surveyor: G.surveyor, digambar: G.digambar, diketahui: G.diketahui, disetujui: G.disetujui,
     tglSurvey: today(), tglGambar: today(), tglDiketahui: today(), tglDisetujui: today(),
     settings: { kop: G.kop, toleransi: G.toleransi, bulat: G.bulat }, points: [], material: {}, materialExtra: {}, uraian: {},
   };
   await DB.putSurvey(s); openSurvey(s); switchTab('tabData');
-};
+}
 $('#btnImport').onclick = () => $('#fileImport').click();
 $('#fileImport').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
@@ -80,7 +101,7 @@ async function exportSurvey(s) {
   const photos = {};
   for (const p of s.points) for (const f of p.photos || []) { const r = await DB.getPhoto(f); if (r) photos[f] = await blobToDataURL(r.blob); }
   const blob = new Blob([JSON.stringify({ app: 'survei-pln', v: 1, survey: s, photos })], { type: 'application/json' });
-  shareOrDownload(blob, safeName(s.judul) + '.json');
+  shareOrDownload(blob, safeName((s.unit ? s.unit + ' ' : '') + s.judul) + '.json');
 }
 const safeName = s => (s || 'survei').replace(/[^\w\- ]+/g, '').trim().slice(0, 60).replace(/\s+/g, '_') || 'survei';
 async function shareOrDownload(blob, name, preferShare) {
@@ -135,7 +156,7 @@ function openSurvey(s) {
   S = s; S.points ||= []; S.points.forEach(migratePoint); S.points.forEach(p => migrateMatKeys(p, S.materialExtra)); for (const k of Object.keys(S.material || {})) if (!CAT[k] && !(k in (S.materialExtra || {}))) delete S.material[k]; if (S.lastType === 'tiang' || S.lastType === 'gardu') S.lastType = 'jaringan'; S.material ||= {}; S.materialExtra ||= {}; S.uraian ||= {}; S.settings ||= {};
   selected = null;
   $('#scHome').classList.remove('on'); $('#scSurvey').classList.add('on');
-  $('#svTitle').textContent = S.judul || 'Survei';
+  $('#svTitle').textContent = (S.unit ? S.unit.replace('ULP ', '') + ' · ' : '') + (S.judul || 'Survei');
   if (!map) map = new SurveyMap($('#map'), { label: mapLabel, onTapPoint: id => { selected = id; refreshMap(); }, onTapEmpty: () => { selected = null; refreshMap(); } });
   switchTab('tabMap');
   setTimeout(() => { map.resize(); if (!map.fit(S.points) && gpsFix) map.setView(gpsFix.lat, gpsFix.lng, 18); refreshMap(); }, 50);
@@ -538,7 +559,8 @@ function renderMaterial() {
 function renderData() {
   const f = (k, lab, type = 'text') => `<div><label class="f">${lab}</label><input class="i" data-sv="${k}" type="${type}" value="${esc(S[k] ?? '')}"></div>`;
   const auto = uraianAuto(S);
-  let h = `<div class="card"><label class="f">Judul gambar</label><textarea class="i" data-sv="judul" rows="3">${esc(S.judul)}</textarea>
+  let h = `<div class="card"><label class="f">Unit (ULP)</label><select class="i" data-sv="unit">${opt([['', '– pilih unit –'], ...ULP_LIST], S.unit || '')}</select>
+    <label class="f">Judul gambar</label><textarea class="i" data-sv="judul" rows="3">${esc(S.judul)}</textarea>
     <div class="grid2">${f('program', 'Program / basket')}${f('penyulang', 'Kode penyulang')}</div></div>
     <div class="card"><div class="grid2">
       ${f('surveyor', 'Disurvey')}${f('tglSurvey', 'Tanggal', 'date')}
@@ -558,7 +580,7 @@ function renderData() {
 }
 $('#dataView').addEventListener('change', e => {
   const t = e.target;
-  if (t.dataset.sv) { S[t.dataset.sv] = t.value; if (t.dataset.sv === 'judul') $('#svTitle').textContent = t.value || 'Survei'; save(); }
+  if (t.dataset.sv) { S[t.dataset.sv] = t.value; if (t.dataset.sv === 'unit' && t.value) localStorage.setItem('survei-unit', t.value); $('#svTitle').textContent = (S.unit ? S.unit.replace('ULP ', '') + ' · ' : '') + (S.judul || 'Survei'); save(); }
   if (t.dataset.ur) { const [k, c] = t.dataset.ur.split('|'); S.uraian[k] ||= {}; S.uraian[k][c] = t.value; save(); }
 });
 
@@ -723,7 +745,7 @@ async function makePdf(share) {
     }
   }
   const pdf = buildPDF(pages);
-  await shareOrDownload(pdf, safeName(S.judul) + '.pdf', share);
+  await shareOrDownload(pdf, safeName((S.unit ? S.unit + ' ' : '') + S.judul) + '.pdf', share);
   toast(`PDF siap (${pages.length} halaman)`);
 }
 
