@@ -563,7 +563,11 @@ $('#dataView').addEventListener('change', e => {
 });
 
 // ================= PDF =================
-let pv = null, pvHits = [], drag = null, logoImg = null;
+let pv = null, pvHits = [], drag = null, logoImg = null, pvView = { s: 1, tx: 0, ty: 0 }, pvBase = 1, pvW = 300, pvH = 200;
+function clampView() {
+  pvView.tx = Math.min(0, Math.max(pvW - pvW * pvView.s, pvView.tx));
+  pvView.ty = Math.min(0, Math.max(pvH - pvH * pvView.s, pvView.ty));
+}
 function loadLogo() {
   return new Promise(r => { if (!G.logo) return r(null); const im = new Image(); im.onload = () => r(im); im.onerror = () => r(null); im.src = G.logo; });
 }
@@ -574,9 +578,12 @@ async function renderPdfTab() {
       <button class="btn pri" id="pdfMake">Buat PDF</button>
       <button class="btn" id="pdfShare">Bagikan</button>
       <label class="mut"><input type="checkbox" id="pdfPhotos" ${nPhoto ? 'checked' : ''}> Lampiran foto (${nPhoto})</label>
-      <span class="grow"></span><button class="btn sm" id="pdfZoom">Perbesar</button><button class="btn sm" id="pdfReset">Reset posisi</button>
+      <span class="grow"></span><button class="btn sm" id="pdfZoom">Zoom normal</button><button class="btn sm" id="pdfReset">Reset posisi</button>
     </div>
-    <div class="card" style="padding:10px">
+    <div id="pvWrap" style="border-radius:6px;overflow:hidden"><canvas id="pv"></canvas></div>
+    <p class="mut">Pratinjau: cubit dengan dua jari untuk zoom, geser area kosong untuk menggeser tampilan. Geser tiang → kabel ikut; trafo, skur, grounding, label, koordinat dan catatan bisa digeser sendiri. Posisi GPS asli tidak berubah.</p>
+    <div id="pvWarn"></div>
+    <div class="card" style="padding:10px;margin-top:10px">
       <div class="row"><b class="grow">Jalan pada gambar</b>
         <label class="mut"><input type="checkbox" id="rdShow" ${S.showRoads !== false ? 'checked' : ''}> Tampilkan</label></div>
       <div class="mut" id="rdInfo">${roadInfo()}</div>
@@ -584,37 +591,61 @@ async function renderPdfTab() {
         ${(S.roads || []).length ? '<button class="btn sm red" id="rdClear">Hapus jalan peta</button>' : ''}</div>
       <div id="rdNames"></div>
     </div>
-    <div id="pvWrap" style="overflow:auto;max-height:70vh;border-radius:6px"><canvas id="pv"></canvas></div>
-    <p class="mut">Pratinjau. Geser tiang, trafo, skur, grounding, label, teks koordinat, atau catatan dengan jari. Garis kabel tetap di tempatnya; posisi GPS asli tidak berubah.</p>
-    <div id="pvWarn"></div>`;
-  pv = $('#pv'); logoImg = await loadLogo();
+`;
+  pv = $('#pv'); logoImg = await loadLogo(); pvView = { s: 1, tx: 0, ty: 0 };
   drawPreview();
+  const pts = new Map(); let pinch = null, pan = null;
+  const local = e => { const r = pv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+  const toPage = q => ({ x: (q.x - pvView.tx) / (pvBase * pvView.s), y: (q.y - pvView.ty) / (pvBase * pvView.s) });
+  const startPinch = () => {
+    const [a, b] = [...pts.values()];
+    pinch = { d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, m0: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, s0: pvView.s, t0: { x: pvView.tx, y: pvView.ty } };
+  };
   pv.onpointerdown = e => {
-    const r = pv.getBoundingClientRect(), k = PAGE.w / r.width;
-    const x = (e.clientX - r.left) * k, y = (e.clientY - r.top) * k;
+    pv.setPointerCapture(e.pointerId); const q = local(e); pts.set(e.pointerId, q);
+    if (pts.size === 2) { if (drag) { save(); drag = null; } pan = null; startPinch(); return; }
+    if (pts.size > 2) return;
+    const pg = toPage(q);
     const order = ['lbl', 'glbl', 'koord', 'note', 'skur', 'span', 'ground', 'gardu', 'sym'];
+    const tol = 4 / pvView.s;
     const hit = [...pvHits].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind))
-      .find(h => x >= h.x - 4 && x <= h.x + h.w + 4 && y >= h.y - 4 && y <= h.y + h.h + 4);
-    if (!hit || !hit.f) return;
-    pv.setPointerCapture(e.pointerId);
-    drag = { p: P(hit.id), f: hit.f, v0: [...hit.v], x0: x, y0: y, k };
+      .find(h => h.f && pg.x >= h.x - tol && pg.x <= h.x + h.w + tol && pg.y >= h.y - tol && pg.y <= h.y + h.h + tol);
+    if (hit) drag = { p: P(hit.id), f: hit.f, v0: [...hit.v], x0: pg.x, y0: pg.y };
+    else pan = { q0: q, t0: { x: pvView.tx, y: pvView.ty } };
   };
   pv.onpointermove = e => {
-    if (!drag) return; const r = pv.getBoundingClientRect();
-    const x = (e.clientX - r.left) * drag.k, y = (e.clientY - r.top) * drag.k;
-    drag.p[drag.f[0]] = drag.v0[0] + (x - drag.x0); drag.p[drag.f[1]] = drag.v0[1] + (y - drag.y0);
-    drawPreview();
+    if (!pts.has(e.pointerId)) return;
+    const q = local(e); pts.set(e.pointerId, q);
+    if (pinch && pts.size >= 2) {
+      const [a, b] = [...pts.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y), m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      const s = Math.max(1, Math.min(8, pinch.s0 * d / pinch.d0));
+      const px = (pinch.m0.x - pinch.t0.x) / pinch.s0, py = (pinch.m0.y - pinch.t0.y) / pinch.s0;
+      pvView.s = s; pvView.tx = m.x - px * s; pvView.ty = m.y - py * s; clampView(); drawPreview(); return;
+    }
+    if (drag) {
+      const pg = toPage(q);
+      drag.p[drag.f[0]] = drag.v0[0] + (pg.x - drag.x0); drag.p[drag.f[1]] = drag.v0[1] + (pg.y - drag.y0);
+      drawPreview(); return;
+    }
+    if (pan) { pvView.tx = pan.t0.x + q.x - pan.q0.x; pvView.ty = pan.t0.y + q.y - pan.q0.y; clampView(); drawPreview(); }
   };
-  pv.onpointerup = pv.onpointercancel = () => { if (drag) { drag = null; save(); } };
+  pv.onpointerup = pv.onpointercancel = e => {
+    pts.delete(e.pointerId);
+    if (pts.size < 2) pinch = null;
+    if (pts.size === 0) { if (drag) save(); drag = null; pan = null; }
+  };
+  pv.onwheel = e => {
+    e.preventDefault(); const q = local(e);
+    const s = Math.max(1, Math.min(8, pvView.s * (e.deltaY < 0 ? 1.2 : 1 / 1.2)));
+    pvView.tx = q.x - (q.x - pvView.tx) * s / pvView.s; pvView.ty = q.y - (q.y - pvView.ty) * s / pvView.s; pvView.s = s;
+    clampView(); drawPreview();
+  };
   $('#pdfReset').onclick = () => {
     if (!confirm('Kembalikan semua posisi simbol, label dan catatan ke posisi otomatis?')) return;
     S.points.forEach(p => ['ox', 'oy', 'lx', 'ly', 'gx', 'gy', 'gdx', 'gdy', 'skx', 'sky', 'spx', 'spy', 'grx', 'gry', 'kx', 'ky', 'nx', 'ny'].forEach(k => delete p[k])); save(); drawPreview();
   };
-  $('#pdfZoom').onclick = () => {
-    const big = pv.style.width !== '280%'; pv.style.width = big ? '280%' : '100%';
-    $('#pdfZoom').textContent = big ? 'Perkecil' : 'Perbesar'; drawPreview();
-    if (big) { const w = $('#pvWrap'); w.scrollLeft = w.scrollWidth * 0.3; }
-  };
+  $('#pdfZoom').onclick = () => { pvView = { s: 1, tx: 0, ty: 0 }; drawPreview(); };
   $('#rdShow').onchange = e => { S.showRoads = e.target.checked; save(); drawPreview(); };
   $('#rdFetch').onclick = fetchRoads;
   if ($('#rdClear')) $('#rdClear').onclick = () => { if (!confirm('Hapus semua jalan hasil ambil dari peta?')) return; S.roads = []; save(); renderPdfTab(); };
@@ -660,12 +691,16 @@ async function fetchRoads() {
   } catch (err) { toast('Gagal mengambil jalan (server peta sibuk/tidak ada internet). Coba lagi.', 4000); }
 }
 function drawPreview() {
-  const r = pv.getBoundingClientRect(); const d = window.devicePixelRatio || 1;
-  const w = Math.max(300, r.width); const k = w / PAGE.w * d;
-  pv.width = PAGE.w * k; pv.height = PAGE.h * k; pv.style.height = (PAGE.h * w / PAGE.w) + 'px';
-  const ctx = pv.getContext('2d'); ctx.setTransform(k, 0, 0, k, 0, 0);
+  const d = window.devicePixelRatio || 1;
+  pvW = Math.max(300, $('#pvWrap').clientWidth); pvH = PAGE.h * pvW / PAGE.w; pvBase = pvW / PAGE.w;
+  if (pv.width !== Math.round(pvW * d)) { pv.width = Math.round(pvW * d); pv.height = Math.round(pvH * d); pv.style.width = pvW + 'px'; pv.style.height = pvH + 'px'; }
+  const ctx = pv.getContext('2d');
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#e5e7ea'; ctx.fillRect(0, 0, pv.width, pv.height);
+  const k = pvBase * pvView.s * d;
+  ctx.setTransform(k, 0, 0, k, pvView.tx * d, pvView.ty * d);
   const res = renderSheet(ctx, S, { logo: logoImg }); pvHits = res.hits;
-  $('#pvWarn').innerHTML = res.warn.map(w => `<div style="color:var(--warn);font-size:13px">⚠ ${esc(w)}</div>`).join('');
+  const warn = res.warn.map(w => `<div style="color:var(--warn);font-size:13px">⚠ ${esc(w)}</div>`).join('');
+  if ($('#pvWarn').innerHTML !== warn) $('#pvWarn').innerHTML = warn;
 }
 async function makePdf(share) {
   toast('Membuat PDF…', 6000);

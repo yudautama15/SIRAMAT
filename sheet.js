@@ -520,7 +520,7 @@ function drawNetwork(ctx, sv, hits, opts) {
   const proj = (lat, lng) => pts.length === 1
     ? { x: net.x + net.w / 2 + (lng - pts[0].lng) * kx * 4, y: net.y + net.h / 2 - (lat - pts[0].lat) * ky * 4 }
     : { x: ox + (lng * kx - minX) * s, y: oy + (-lat * ky - minY) * s };
-  for (const p of pts) pos[p.id] = proj(p.lat, p.lng);  // posisi dasar (ujung kabel) – tidak ikut digeser
+  for (const p of pts) { const q = proj(p.lat, p.lng); pos[p.id] = { x: q.x + (p.ox || 0), y: q.y + (p.oy || 0) }; } // tiang/titik digeser → kabel ikut
   const byId = Object.fromEntries(pts.map(p => [p.id, p]));
   // --- jalan: dari peta OSM (opsional) + titik jalan manual, dipotong di area gambar ---
   ctx.save(); ctx.beginPath(); ctx.rect(D.x, D.y, D.w, D.h); ctx.clip(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
@@ -568,7 +568,7 @@ function drawNetwork(ctx, sv, hits, opts) {
   for (const p of pts) {
     const B = pos[p.id];
     if (p.type === 'jalan') continue;
-    const o = [p.ox || 0, p.oy || 0], P = { x: B.x + o[0], y: B.y + o[1] };
+    const o = [p.ox || 0, p.oy || 0], P = B;
     if (p.type === 'label') {
       ctx.save(); ctx.font = `bold 11px ${FONT}`; ctx.fillStyle = '#000'; ctx.textBaseline = 'middle';
       const lines = String(p.teks || '').toUpperCase().split('\n');
@@ -647,7 +647,7 @@ function drawNetwork(ctx, sv, hits, opts) {
     const w = Math.max(...lines.map(l => ctx.measureText(l).width));
     ctx.fillStyle = '#000'; ctx.textBaseline = 'middle';
     lines.forEach((ln, i) => ctx.fillText(ln, nx - ctx.measureText(ln).width / 2, ny + (i - (lines.length - 1) / 2) * 10.5));
-    const P = { x: pos[p.id].x + (p.ox || 0), y: pos[p.id].y + (p.oy || 0) };
+    const P = pos[p.id];
     const ex = P.x > nx ? nx + w / 2 + 4 : nx - w / 2 - 4;
     ctx.strokeStyle = '#000'; ctx.lineWidth = 0.8; ctx.setLineDash([1.6, 1.6]);
     ctx.beginPath(); ctx.moveTo(P.x, P.y); ctx.lineTo(ex, ny); ctx.stroke(); ctx.setLineDash([]);
