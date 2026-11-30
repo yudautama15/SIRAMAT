@@ -4,6 +4,13 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const today = () => new Date().toISOString().slice(0, 10);
 const TYPES = { jaringan: 'Titik jaringan', pelanggan: 'Pelanggan', label: 'Teks/arah', jalan: 'Jalan' };
 
+const APP_VERSION = '30-11-2026 (unit ULP)';
+const ULP = typeof ULP_LIST !== 'undefined' ? ULP_LIST : ['ULP Gunung Sitoli', 'ULP Nias Barat', 'ULP Teluk Dalam'];
+// Jaga-jaga bila index.html versi lama masih terpakai: buat elemen yang dibutuhkan
+if (!document.getElementById('unitFilter')) {
+  const d = document.createElement('div'); d.id = 'unitFilter'; d.style.marginBottom = '10px';
+  const sl = document.getElementById('surveyList'); sl.parentNode.insertBefore(d, sl);
+}
 let G = loadSettings();
 let S = null;              // survei aktif
 let selected = null;       // id titik terpilih
@@ -29,7 +36,8 @@ async function showHome() {
   const f = localStorage.getItem('survei-filter') || '';
   const list = f ? all.filter(s => (s.unit || '') === f) : all;
   const cnt = u => all.filter(s => (s.unit || '') === u).length;
-  $('#unitFilter').innerHTML = chips('filter', [['', `Semua (${all.length})`], ...ULP_LIST.map(u => [u, `${u.replace('ULP ', '')} (${cnt(u)})`])], f);
+  const vEl = document.getElementById('appVer'); if (vEl) vEl.textContent = 'Versi aplikasi: ' + APP_VERSION;
+  $('#unitFilter').innerHTML = chips('filter', [['', `Semua (${all.length})`], ...ULP.map(u => [u, `${u.replace('ULP ', '')} (${cnt(u)})`])], f);
   $('#surveyList').innerHTML = list.length ? list.map(s => `
     <div class="card">
       <div style="margin-bottom:4px">${s.unit ? `<span class="pill eks">${esc(s.unit)}</span>` : '<span class="pill gan">Unit belum dipilih</span>'}</div>
@@ -68,7 +76,7 @@ $('#btnNew').onclick = () => {
   const last = localStorage.getItem('survei-unit') || '';
   $('#setSheet').innerHTML = `<h2>Survei baru</h2><p class="mut">Pilih unit pelaksana survei terlebih dahulu.</p>
     <div style="display:flex;flex-direction:column;gap:10px;margin:12px 0">
-      ${ULP_LIST.map(u => `<button class="btn ${u === last ? 'pri' : ''}" style="padding:16px;font-size:16px;text-align:left" data-unit="${esc(u)}">${esc(u)}${u === last ? ' <small>(terakhir dipakai)</small>' : ''}</button>`).join('')}
+      ${ULP.map(u => `<button class="btn ${u === last ? 'pri' : ''}" style="padding:16px;font-size:16px;text-align:left" data-unit="${esc(u)}">${esc(u)}${u === last ? ' <small>(terakhir dipakai)</small>' : ''}</button>`).join('')}
     </div>
     <div class="row"><span class="grow"></span><button class="btn" id="nuCancel">Batal</button></div>`;
   $('#mdSettings').classList.add('on');
@@ -559,7 +567,7 @@ function renderMaterial() {
 function renderData() {
   const f = (k, lab, type = 'text') => `<div><label class="f">${lab}</label><input class="i" data-sv="${k}" type="${type}" value="${esc(S[k] ?? '')}"></div>`;
   const auto = uraianAuto(S);
-  let h = `<div class="card"><label class="f">Unit (ULP)</label><select class="i" data-sv="unit">${opt([['', '– pilih unit –'], ...ULP_LIST], S.unit || '')}</select>
+  let h = `<div class="card"><label class="f">Unit (ULP)</label><select class="i" data-sv="unit">${opt([['', '– pilih unit –'], ...ULP], S.unit || '')}</select>
     <label class="f">Judul gambar</label><textarea class="i" data-sv="judul" rows="3">${esc(S.judul)}</textarea>
     <div class="grid2">${f('program', 'Program / basket')}${f('penyulang', 'Kode penyulang')}</div></div>
     <div class="card"><div class="grid2">
