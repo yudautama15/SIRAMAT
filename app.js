@@ -4,7 +4,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const today = () => new Date().toISOString().slice(0, 10);
 const TYPES = { jaringan: 'Titik jaringan', pelanggan: 'Pelanggan', label: 'Teks/arah', jalan: 'Jalan' };
 
-const APP_VERSION = '30-11-2026 (mata angin)';
+const APP_VERSION = '01-12-2026 (ekspor KMZ)';
 const ULP = typeof ULP_LIST !== 'undefined' ? ULP_LIST : ['ULP Gunung Sitoli', 'ULP Nias Barat', 'ULP Teluk Dalam'];
 // Jaga-jaga bila index.html versi lama masih terpakai: buat elemen yang dibutuhkan
 if (!document.getElementById('unitFilter')) {
@@ -607,6 +607,7 @@ async function renderPdfTab() {
     <div class="row" style="margin-bottom:8px">
       <button class="btn pri" id="pdfMake">Buat PDF</button>
       <button class="btn" id="pdfShare">Bagikan</button>
+      <button class="btn" id="kmzMake">KMZ</button>
       <label class="mut"><input type="checkbox" id="pdfPhotos" ${nPhoto ? 'checked' : ''}> Lampiran foto (${nPhoto})</label>
       <span class="grow"></span><button class="btn sm" id="pdfZoom">Zoom normal</button><button class="btn sm" id="pdfReset">Reset posisi</button>
     </div>
@@ -684,6 +685,15 @@ async function renderPdfTab() {
   renderRoadBody();
   $('#pdfMake').onclick = () => makePdf(false);
   $('#pdfShare').onclick = () => makePdf(true);
+  $('#kmzMake').onclick = async () => {
+    if (!S.points.some(p => p.lat != null)) return toast('Belum ada titik survei');
+    toast('Membuat KMZ…', 5000);
+    try {
+      const kmz = await buildKMZ(S, { photos: $('#pdfPhotos') && $('#pdfPhotos').checked });
+      await shareOrDownload(kmz, safeName((S.unit ? S.unit + ' ' : '') + S.judul) + '.kmz', true);
+      toast('KMZ siap – buka dengan Google Earth / SW Maps');
+    } catch (e) { toast('Gagal membuat KMZ'); }
+  };
 }
 function rotText(r) { r = +r || 0; return r ? `diputar ${r}°` : 'Utara di atas'; }
 function renderRoadBody() {

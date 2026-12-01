@@ -798,3 +798,105 @@ async function canvasToJpeg(cv, q = 0.9) {
   const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', q));
   return { jpeg: new Uint8Array(await blob.arrayBuffer()), w: cv.width, h: cv.height };
 }
+
+// ---------- Ekspor KMZ (Google Earth / Avenza / SW Maps) ----------
+const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(u) { let c = 0xFFFFFFFF; for (let i = 0; i < u.length; i++) c = CRC_T[(c ^ u[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+function makeZip(files) { // tanpa kompresi (store) – cukup untuk KMZ
+  const enc = new TextEncoder(), parts = [], central = []; let off = 0;
+  for (const f of files) {
+    const name = enc.encode(f.name), data = f.data, crc = crc32(data);
+    const h = new DataView(new ArrayBuffer(30));
+    h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(8, 0, true);
+    h.setUint32(14, crc, true); h.setUint32(18, data.length, true); h.setUint32(22, data.length, true); h.setUint16(26, name.length, true);
+    parts.push(new Uint8Array(h.buffer), name, data);
+    const c = new DataView(new ArrayBuffer(46));
+    c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true);
+    c.setUint32(16, crc, true); c.setUint32(20, data.length, true); c.setUint32(24, data.length, true); c.setUint16(28, name.length, true);
+    c.setUint32(42, off, true);
+    central.push(new Uint8Array(c.buffer), name);
+    off += 30 + name.length + data.length;
+  }
+  const cs = central.reduce((a, b) => a + b.length, 0);
+  const e = new DataView(new ArrayBuffer(22));
+  e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true);
+  e.setUint32(12, cs, true); e.setUint32(16, off, true);
+  return new Blob([...parts, ...central, new Uint8Array(e.buffer)], { type: 'application/vnd.google-earth.kmz' });
+}
+const xesc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+async function iconPng(draw) {
+  const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d');
+  x.translate(32, 32); draw(x);
+  const b = await new Promise(r => c.toBlob(r, 'image/png')); return new Uint8Array(await b.arrayBuffer());
+}
+async function buildKMZ(sv, opts = {}) {
+  const enc = new TextEncoder(), files = [];
+  const icons = {
+    tren: x => SurveyMap.symbol(x, { type: 'tiang', status: 'rencana' }, 0, 0, 2.6),
+    teks: x => SurveyMap.symbol(x, { type: 'tiang', status: 'eks', jenis: 'beton' }, 0, 0, 2.6),
+    tbong: x => SurveyMap.symbol(x, { type: 'tiang', status: 'bongkar', jenis: 'besi' }, 0, 0, 2.2),
+    gren: x => SurveyMap.symbol(x, { type: 'gardu', status: 'rencana' }, 0, 0, 2.6),
+    geks: x => SurveyMap.symbol(x, { type: 'gardu', status: 'eks' }, 0, 0, 2.6),
+    plg: x => SurveyMap.symbol(x, { type: 'pelanggan' }, 0, 0, 2.6),
+    titik: x => { x.beginPath(); x.arc(0, 0, 9, 0, 7); x.fillStyle = '#555'; x.fill(); },
+  };
+  for (const [k, f] of Object.entries(icons)) files.push({ name: `files/${k}.png`, data: await iconPng(f) });
+  const style = (id, icon) => `<Style id="${id}"><IconStyle><scale>1.1</scale><Icon><href>files/${icon}.png</href></Icon><hotSpot x="0.5" y="0.5" xunits="fraction" yunits="fraction"/></IconStyle><LabelStyle><scale>0.8</scale></LabelStyle></Style>`;
+  const line = (id, color, w) => `<Style id="${id}"><LineStyle><color>${color}</color><width>${w}</width></LineStyle></Style>`;
+  let styles = Object.keys(icons).map(k => style(k, k)).join('')
+    + line('TM-rencana', 'ff1e14e0', 4) + line('TM-eks', 'cc1e14e0', 2.5) + line('TM-bongkar', '661e14e0', 2)
+    + line('TR-rencana', 'ffe09b1d', 4) + line('TR-eks', 'cce09b1d', 2.5) + line('TR-bongkar', '66e09b1d', 2)
+    + line('lain', 'ff888888', 2) + line('jalan', '99a8a8a8', 8)
+    + '<Style id="teks"><IconStyle><scale>0</scale></IconStyle><LabelStyle><scale>1.1</scale></LabelStyle></Style>';
+  const byId = Object.fromEntries(sv.points.map(p => [p.id, p]));
+  const name = p => p.type === 'jaringan' ? (hasTiang(pointInfo(p)) ? (p.no ? 'T' + p.no : 'Tiang') : hasGardu(pointInfo(p)) ? (p.kode || 'Gardu ' + (p.no || '')) : 'Titik ' + (p.no || ''))
+    : p.type === 'pelanggan' ? (p.nama || 'Pelanggan') : p.type === 'label' ? String(p.teks || '').replace(/\n/g, ' ') : 'Jalan';
+  const iconOf = (p, i) => p.type === 'pelanggan' ? 'plg' : i.trafoBaru && !i.garduEks ? 'gren' : i.garduEks ? 'geks' : i.tiangBaru ? 'tren' : i.tiangBongkar ? 'tbong' : i.tiangEks ? 'teks' : 'titik';
+  let pm = '', ln = '', rd = '', lb = '';
+  for (const p of sv.points) {
+    if (p.lat == null) continue;
+    const coord = `${p.lng.toFixed(7)},${p.lat.toFixed(7)},0`;
+    if (p.type === 'label') { lb += `<Placemark><name>${xesc(name(p))}</name><styleUrl>#teks</styleUrl><Point><coordinates>${coord}</coordinates></Point></Placemark>`; continue; }
+    if (p.type === 'jalan') {
+      const q = p.parent && byId[p.parent];
+      if (q) rd += `<Placemark><name>${xesc(p.nama || q.nama || 'Jalan')}</name><styleUrl>#jalan</styleUrl><LineString><tessellate>1</tessellate><coordinates>${q.lng},${q.lat},0 ${p.lng},${p.lat},0</coordinates></LineString></Placemark>`;
+      continue;
+    }
+    const i = pointInfo(p);
+    const mat = Object.entries(p.mat || {}).map(([k, v]) => {
+      const c = CAT[k] || {}; const qty = isKabel(k) ? (v === 'auto' ? Math.round(segLen(sv, p)) : v) + ' m (jalur)' : v + ' ' + (c.unit || '');
+      return `<tr><td>${k.startsWith('BONGKAR') ? 'Bongkar: ' : ''}${xesc(keyName(k))}</td><td style="text-align:right">${xesc(qty)}</td></tr>`;
+    }).join('');
+    const eks = [i.tiangEks && 'Tiang eksisting ' + i.tiangEks, i.garduEks && 'Gardu eksisting ' + (i.garduEks.daya || '') + ' kVA', asArr((p.eks || {}).jar).length && 'Jaringan eksisting ' + asArr(p.eks.jar).join('/')].filter(Boolean).join('<br>');
+    let photos = '';
+    if (opts.photos) for (const f of p.photos || []) {
+      const r = await DB.getPhoto(f); if (!r) continue;
+      files.push({ name: `files/${f}.jpg`, data: new Uint8Array(await r.blob.arrayBuffer()) });
+      photos += `<img src="files/${f}.jpg" width="320"><br>`;
+    }
+    const q = p.parent && byId[p.parent];
+    const desc = `<b>${xesc(sv.unit || '')}</b> · ${xesc(sv.judul || '')}<br>Koordinat: ${p.lat.toFixed(6)}, ${p.lng.toFixed(6)}${p.acc != null ? ' (±' + Math.round(p.acc) + ' m)' : ''}`
+      + (q ? `<br>Dari ${xesc(name(q))}: ${haversine(q, p).toFixed(1)} m` : '')
+      + (mat ? `<br><br><b>Material</b><table border="1" cellpadding="3" style="border-collapse:collapse">${mat}</table>` : '')
+      + (eks ? `<br><b>Eksisting</b><br>${eks}` : '') + (p.ket ? `<br><br><b>Catatan</b><br>${xesc(p.ket)}` : '') + (photos ? '<br><br>' + photos : '');
+    pm += `<Placemark><name>${xesc(name(p))}</name><description><![CDATA[${desc}]]></description><styleUrl>#${iconOf(p, i)}</styleUrl><Point><coordinates>${coord}</coordinates></Point></Placemark>`;
+    if (q && isNet(q)) for (const l of netLines(p)) {
+      const sty = l.net === '-' ? 'lain' : `${l.net}-${l.status === 'eks' ? 'eks' : l.status === 'bongkar' ? 'bongkar' : 'rencana'}`;
+      const nm = l.net === '-' ? 'Sambungan' : `${l.net === 'TM' ? 'JTM' : 'JTR'} ${l.ganti ? 'ganti' : l.status}${l.hantar ? ' ' + l.hantar : ''}`;
+      ln += `<Placemark><name>${xesc(nm)} · ${xesc(name(q))}–${xesc(name(p))} · ${haversine(q, p).toFixed(1)} m</name><styleUrl>#${sty}</styleUrl><LineString><tessellate>1</tessellate><coordinates>${q.lng},${q.lat},0 ${p.lng},${p.lat},0</coordinates></LineString></Placemark>`;
+    }
+  }
+  if (roadMode(sv) === 'osm') for (const r of routeRoads(sv))
+    rd += `<Placemark><name>${xesc(r.name || 'Jalan')}</name><styleUrl>#jalan</styleUrl><LineString><tessellate>1</tessellate><coordinates>${r.pts.map(([a, b]) => `${b},${a},0`).join(' ')}</coordinates></LineString></Placemark>`;
+  const m = computeMaterial(sv);
+  const tot = m.sections.map(s => {
+    const rows = s.groups.flatMap(g => g.rows).filter(r => r.qty !== '' && +r.qty !== 0);
+    return rows.length ? `<tr><th colspan="3" style="background:${s.color}">${s.title}</th></tr>` + rows.map(r => `<tr><td>${xesc(r.name)}</td><td>${xesc(r.qty)}</td><td>${r.unit}</td></tr>`).join('') : '';
+  }).join('');
+  const docDesc = `${xesc(sv.unit || '')}<br>${xesc(sv.judul || '')}<br>Disurvey: ${xesc(sv.surveyor || '')} (${xesc(sv.tglSurvey || '')})${tot ? `<br><br><b>Kebutuhan material</b><table border="1" cellpadding="3" style="border-collapse:collapse">${tot}</table>` : ''}`;
+  const folder = (n, c) => c ? `<Folder><name>${n}</name>${c}</Folder>` : '';
+  const kml = `<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>${xesc((sv.unit ? sv.unit + ' - ' : '') + (sv.judul || 'Survei'))}</name><description><![CDATA[${docDesc}]]></description>${styles}`
+    + folder('Titik survei', pm) + folder('Jaringan', ln) + folder('Jalan', rd) + folder('Teks / arah', lb) + `</Document></kml>`;
+  files.unshift({ name: 'doc.kml', data: enc.encode(kml) });
+  return makeZip(files);
+}
